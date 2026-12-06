@@ -1,4 +1,5 @@
 from pathlib import Path
+
 import pandas as pd
 
 INPUT_FILE = Path("data/hourly_zone_demand_2024_2025.csv")
@@ -9,9 +10,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 START = "2024-01-01 00:00"
 END = "2025-12-31 23:00"
 
-# Zone IDs 264 and 265 are "Unknown" in the TLC lookup (no real location).
-# True  -> drop them so the matrix has the 263 real zones
-# False -> keep them (matrix will have 265 columns)
+# Exclude IDs 264 and 265 from the 263-zone study area.
 EXCLUDE_UNKNOWN_ZONES = True
 UNKNOWN_ZONE_IDS = {264, 265}
 
@@ -35,7 +34,7 @@ def get_valid_zone_ids() -> list[int]:
 
 
 def main() -> None:
-
+    """Clean hourly counts and build the wide hour-by-zone matrix."""
     print("Loading hourly demand data...")
     df = pd.read_csv(INPUT_FILE)
     df.columns = df.columns.str.lower().str.strip()
@@ -47,7 +46,6 @@ def main() -> None:
     df = df[REQUIRED_COLUMNS].copy()
     original_rows = len(df)
     print("Original rows:", original_rows)
-
 
     df["hour"] = pd.to_datetime(df["hour"], errors="coerce")
     df["pulocationid"] = pd.to_numeric(df["pulocationid"], errors="coerce")
@@ -68,7 +66,6 @@ def main() -> None:
     # Keep only the study period (2024 and 2025)
     df = df[(df["hour"] >= START) & (df["hour"] <= END)].copy()
 
-    
     zone_ids = get_valid_zone_ids()
     rows_before_zone_filter = len(df)
     unknown_rows = df.loc[~df["pulocationid"].isin(zone_ids), "demand"]
@@ -78,7 +75,6 @@ def main() -> None:
         f"Dropped {rows_before_zone_filter - len(df)} rows from zones outside the valid set "
         f"({unknown_rows.sum()} trips)"
     )
-
 
     df = df.groupby(["hour", "pulocationid"], as_index=False)["demand"].sum()
     df = df.sort_values(["hour", "pulocationid"]).reset_index(drop=True)
@@ -115,7 +111,6 @@ def main() -> None:
     if zones_never_seen:
         print(f"Zones with no trips at all in the data ({len(zones_never_seen)}): {zones_never_seen}")
 
- 
     expected_hours = len(full_hours)  # 17,544 for 2024 (leap year) + 2025
     assert len(matrix) == expected_hours, "Matrix does not cover every hour"
     assert matrix.index.is_monotonic_increasing and matrix.index.is_unique

@@ -5,6 +5,10 @@ data/
 *.npy
 *.npz
 
+# Training artifacts
+/outputs/
+/artifacts/
+
 # Python
 __pycache__/
 *.pyc

@@ -22,7 +22,7 @@ DAILY_DIR.mkdir(parents=True, exist_ok=True)
 START_DATE = "2024-01-01"
 END_DATE = "2025-12-31"
 
-# Demand is counted by when the ride was requested (same as the notebook).
+# Group recorded trips by request time and recorded pickup zone.
 TIME_COLUMN = "request_datetime"
 PROVIDER_FILTER = "hvfhs_license_num IN ('HV0003', 'HV0005')"  # Uber, Lyft
 
