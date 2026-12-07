@@ -1,3 +1,4 @@
+
 import copy
 
 import torch
@@ -12,12 +13,15 @@ class PerZoneLinearRegression(nn.Module):
     def __init__(self, num_zones: int, history_length: int = 336, calendar_features: int = 4) -> None:
         super().__init__()
         self.history_length = history_length
+
+        # each zone learns its own history and calendar weights
         self.history_weight = nn.Parameter(torch.zeros(num_zones, history_length))
         self.calendar_weight = nn.Parameter(torch.zeros(num_zones, calendar_features))
         self.bias = nn.Parameter(torch.zeros(num_zones))
         self.register_buffer("scale", torch.ones(num_zones))
 
     def _scaled(self, history: torch.Tensor, target_calendar: torch.Tensor) -> torch.Tensor:
+        # predict demand in scaled units
         recent = history[:, -self.history_length :, :] / self.scale
 
         return (
@@ -27,13 +31,15 @@ class PerZoneLinearRegression(nn.Module):
         )
 
     def forward(self, history: torch.Tensor, target_calendar: torch.Tensor) -> torch.Tensor:
+        # convert predictions back to ride counts and remove negative values
         return (self._scaled(history, target_calendar) * self.scale).clamp_min(0)
 
     def fit(
         self, training, *, epochs=100, batch_size=256, learning_rate=3e-3, validation=None, patience=10,
     ):
         """Fit in scaled units and restore the best validation state when provided."""
-        # One training-only scale per zone is shared by inputs and targets.
+
+        # calculate a training-only scale for each zone
         self.scale = torch.from_numpy(training.targets).mean(dim=0).clamp_min(1)
         train_loader = DataLoader(training, batch_size=batch_size, shuffle=True)
         if validation is not None:
@@ -52,6 +58,7 @@ class PerZoneLinearRegression(nn.Module):
             if validation is None:
                 continue
 
+            # keep the weights with the lowest validation loss
             with torch.no_grad():
                 predictions = torch.cat([self._scaled(h, c) for h, c, _ in val_loader])
                 val_loss = F.mse_loss(predictions, val_targets).item()
