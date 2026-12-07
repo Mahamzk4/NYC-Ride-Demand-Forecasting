@@ -19,6 +19,6 @@ class RideDemandLSTM(nn.Module):
 
     def forward(self, X: torch.Tensor, calendar_next: torch.Tensor) -> torch.Tensor:
         _, (hidden, _) = self.lstm(X)
-        # The top layer's final hidden state is the forecast head's history summary.
+        # use the final hidden state from the second LSTM layer
         features = torch.cat((hidden[-1], calendar_next), dim=1)
         return self.softplus(self.output(features))

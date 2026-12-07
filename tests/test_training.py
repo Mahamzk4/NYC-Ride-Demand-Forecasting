@@ -1,3 +1,4 @@
+
 import csv
 import math
 import random
@@ -76,11 +77,13 @@ def test_nonfinite_loss_and_gradients_abort(training_data):
 
 
 def test_early_stopping_checkpoint_reload_and_history(training_data, tmp_path, monkeypatch):
-    validation_scores = iter([3.0, 1.0, 1.0, 2.0])
+    expected_validation_scores = [3.0, 1.0, 1.0, 2.0]
+    validation_scores = iter(expected_validation_scores)
     train_scores, predictions = [], []
     history, calendar, _ = training_data.tensors
     run_epoch = pipeline.run_epoch
 
+    # use fixed validation losses to test early stopping and checkpoint selection
     def controlled_validation(model, loader, device, optimizer=None):
         if optimizer is not None:
             loss = run_epoch(model, loader, device, optimizer)
@@ -100,11 +103,13 @@ def test_early_stopping_checkpoint_reload_and_history(training_data, tmp_path, m
     assert checkpoint["best_epoch"] == 2
     assert checkpoint["best_validation_mse"] == 1.0
     assert checkpoint["seed"] == 42
+
     assert checkpoint["zone_ids"] == list(range(1, 264))
     assert checkpoint["split"]["history_hours"] == 168
     assert checkpoint["normalization"] == {"mean": [0.0] * 263, "scale": [1.0] * 263}
     restored = RideDemandLSTM(**checkpoint["model_kwargs"]).eval()
     restored.load_state_dict(checkpoint["model_state_dict"])
+
     with torch.inference_mode():
         restored_predictions = restored(history, calendar)
     torch.testing.assert_close(restored_predictions, predictions[1])
@@ -116,7 +121,7 @@ def test_early_stopping_checkpoint_reload_and_history(training_data, tmp_path, m
     assert reader.fieldnames == ["epoch", "train_mse", "validation_mse"]
     assert [int(row["epoch"]) for row in rows] == [1, 2, 3, 4]
     assert [float(row["train_mse"]) for row in rows] == train_scores
-    assert [float(row["validation_mse"]) for row in rows] == [3.0, 1.0, 1.0, 2.0]
+    assert [float(row["validation_mse"]) for row in rows] == expected_validation_scores
 
 
 def test_real_smoke_through_entry_point(tmp_path, monkeypatch):
@@ -125,6 +130,7 @@ def test_real_smoke_through_entry_point(tmp_path, monkeypatch):
 
     datasets, zone_ids, mean, scale = load_datasets()
     train_subset = Subset(datasets["train"], range(8))
+
     validation_subset = Subset(datasets["validation"], range(5))
     monkeypatch.setattr(pipeline, "load_datasets", lambda: (
         {"train": train_subset, "validation": validation_subset}, zone_ids, mean, scale,
@@ -133,6 +139,7 @@ def test_real_smoke_through_entry_point(tmp_path, monkeypatch):
                                     "--batch-size", "4", "--max-epochs", "2"])
     rounds = []
     run_epoch = pipeline.run_epoch
+
 
     def track_splits(model, loader, device, optimizer=None):
         rounds.append((loader.dataset, optimizer is not None))
@@ -146,10 +153,13 @@ def test_real_smoke_through_entry_point(tmp_path, monkeypatch):
         rows = list(csv.DictReader(file))
     assert len(rows) == 2
     assert all(math.isfinite(float(row[key])) for row in rows for key in ("train_mse", "validation_mse"))
+
     best = min(rows, key=lambda row: float(row["validation_mse"]))
     checkpoint = torch.load(tmp_path / "checkpoints" / "best.pt", map_location=CPU, weights_only=True)
+
     assert checkpoint["best_epoch"] == int(best["epoch"])
     assert checkpoint["best_validation_mse"] == float(best["validation_mse"])
+
     model = RideDemandLSTM(**checkpoint["model_kwargs"]).eval()
     model.load_state_dict(checkpoint["model_state_dict"])
     val_loader = DataLoader(validation_subset, batch_size=4)
@@ -183,21 +193,25 @@ def test_resume_restores_training_trajectory_and_keeps_original_best(tmp_path, m
 
     scores = iter([3.0, 4.0])
     resumed = tmp_path / "resumed"
+
+    # resume from epoch 2 and compare against the uninterrupted run
     resumed_best = pipeline.train(*args, **settings, output_dir=resumed, resume_from=saved_path)
     assert rng_values[4:] == rng_values[2:4]
     assert (original / "history.csv").read_bytes() == (resumed / "history.csv").read_bytes()
     end_a, end_b = [torch.load(path.with_name("last.pt"), map_location=CPU, weights_only=True)
                     for path in (best, resumed_best)]
     assert end_a["completed_epoch"] == end_b["completed_epoch"] == 4
-    for key in end_a["model_state_dict"]:
-        assert torch.equal(end_a["model_state_dict"][key], end_b["model_state_dict"][key])
-    for key, state in end_a["optimizer_state_dict"]["state"].items():
-        for name, tensor in state.items():
-            assert torch.equal(tensor, end_b["optimizer_state_dict"]["state"][key][name])
+    torch.testing.assert_close(
+        end_a["model_state_dict"], end_b["model_state_dict"], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        end_a["optimizer_state_dict"]["state"], end_b["optimizer_state_dict"]["state"], rtol=0, atol=0
+    )
     before, after = [torch.load(path, map_location=CPU, weights_only=True) for path in (best, resumed_best)]
     assert before["best_epoch"] == after["best_epoch"] == 1
-    for key in before["model_state_dict"]:
-        assert torch.equal(before["model_state_dict"][key], after["model_state_dict"][key])
+    torch.testing.assert_close(
+        before["model_state_dict"], after["model_state_dict"], rtol=0, atol=0
+    )
 
     with pytest.raises(ValueError, match="training checkpoint"):
         pipeline.train(*args, **settings, output_dir=tmp_path / "invalid", resume_from=best)

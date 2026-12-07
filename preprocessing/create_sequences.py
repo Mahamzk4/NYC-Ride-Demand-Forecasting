@@ -34,7 +34,7 @@ class DemandDataset:
 
     def __getitem__(self, index):
         target = self._target_rows[index]
-        # Stop before the target row so its demand never enters the history.
+        # exclude the target hour so we only use past demand
         history = self._history[target - self._lookback:target]
         return history, self._features[target, -4:], self._counts[target]
 
@@ -65,8 +65,7 @@ def calendar_features(hours: pd.DatetimeIndex) -> np.ndarray:
 def eligible_targets(hours: pd.DatetimeIndex) -> np.ndarray:
     eligible = np.ones(len(hours), dtype=bool)
     eligible[:HISTORY_HOURS] = False
-    # Keep the original row positions. For a flagged hour, exclude its own
-    # target and every later target that would see it in its 168-hour history.
+    # exclude each DST hour and any target whose history includes that hour
     for row in np.flatnonzero(hours.isin(DST_HOURS)):
         eligible[row:row + HISTORY_HOURS + 1] = False
     return eligible
@@ -102,7 +101,8 @@ def load_datasets(
             or (counts != np.floor(counts)).any()):
         raise ValueError("Expected finite, nonnegative integer demand counts")
 
-    # Fit the LSTM scaler on training-period observations outside the DST anomalies.
+    # use only training-period demand to calculate normalization statistics
+    # omit the flagged DST hours from those statistics
     dst_affected = hours.isin(DST_HOURS)
     before_validation = hours < VALIDATION_START
     training_counts = counts[before_validation & ~dst_affected]
@@ -110,6 +110,7 @@ def load_datasets(
         raise ValueError("Need valid training-period observations to fit normalization")
     mean = training_counts.mean(axis=0)
     scale = training_counts.std(axis=0)
+    # avoid division by zero for zones with constant demand
     scale[scale == 0] = 1
     normalized = ((counts - mean) / scale).astype(np.float32)
     features = np.column_stack((normalized, calendar_features(hours)))

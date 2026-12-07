@@ -1,3 +1,4 @@
+
 """Score saved forecasts or run inference with the four frozen models."""
 
 import argparse
@@ -24,7 +25,8 @@ MODELS = ("seasonal_naive", "historical_average_4w", "linear_regression", "lstm_
 def check_archive(data, split):
     """Check the exact split timestamps, zone order, and array shapes."""
     start, end = (VALIDATION_START, TEST_START) if split == "validation" else (TEST_START, TEST_END)
-    # Include preceding hours so the shared mask can check the first target's history.
+
+    # include preceding hours to check the history of the first target
     nominal = pd.date_range(start - pd.Timedelta(hours=HISTORY_HOURS), end, freq="h", inclusive="left")
     hours = nominal[eligible_targets(nominal)]
     if not pd.DatetimeIndex(data["timestamps"]).equals(hours):
@@ -64,8 +66,9 @@ def load_frozen(lstm_path, regression_path):
 
 def frozen_predictions(matrix, zone_ids, lstm_path, regression_path, split):
     recurrent, linear, lstm, regression = load_frozen(lstm_path, regression_path)
+
+    # exclude test-period rows when evaluating validation forecasts
     if split == "validation":
-        # Give the existing loader only pre-holdout rows.
         with matrix.open(encoding="utf-8") as source:
             header, first = next(source), next(source)
             start = pd.Timestamp(first.split(",", 1)[0])
@@ -74,6 +77,8 @@ def frozen_predictions(matrix, zone_ids, lstm_path, regression_path, split):
     splits, zones, mean, scale = load_datasets(matrix, zone_ids)
     if split == "validation" and len(splits["test"]):
         raise ValueError("Validation input contains test targets")
+
+    # verify that checkpoints match the current dataset and normalization
     if lstm["zone_ids"] != zones.tolist() or regression["zone_ids"] != zones.tolist():
         raise ValueError("Checkpoint zone order differs from the manifest")
     np.testing.assert_allclose(lstm["normalization"]["mean"], mean, rtol=1e-12)
@@ -105,7 +110,8 @@ def frozen_predictions(matrix, zone_ids, lstm_path, regression_path, split):
 def score(prediction, observed):
     errors = prediction - observed
     metrics = evaluate(prediction, observed)
-    # WAPE is undefined when the observed counts sum to zero.
+
+    # wape is undefined when the total observed demand is zero
     if observed.sum().item() == 0:
         metrics["wape"] = None
     return {**metrics, "mse": errors.square().mean().item(), "bias": errors.mean().item(), "n": observed.numel()}
@@ -114,6 +120,8 @@ def score(prediction, observed):
 def write_metrics(data, split, output_dir, save_predictions=False):
     hours = check_archive(data, split)
     observed = torch.as_tensor(data["observed"], dtype=torch.float64)
+
+    # evaluate demand ranges, peak hours, and individual high-demand zones
     masks = {
         "demand_0_24": observed < 25, "demand_25_229": (observed >= 25) & (observed < 230),
         "demand_230_plus": observed >= 230, "demand_500_plus": observed >= 500,

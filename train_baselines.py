@@ -1,3 +1,4 @@
+
 import sys
 from pathlib import Path
 
@@ -27,7 +28,8 @@ def main() -> None:
     torch.manual_seed(0)
     datasets, zone_ids, _, _ = load_datasets()
     seasonal = SeasonalNaiveBaseline()
-    # Choose the number of weeks on validation before scoring the selected models.
+
+    # select the best historical averaging window using validation MAE
     weeks_mae = {}
     for weeks in range(1, 5):
         candidate = HistoricalAverageBaseline(weeks=weeks)
@@ -35,26 +37,32 @@ def main() -> None:
         weeks_mae[weeks] = evaluate(predict(candidate, data), torch.from_numpy(data.targets))["mae"]
     historical = HistoricalAverageBaseline(weeks=min(weeks_mae, key=weeks_mae.get))
 
+    # train regression using the previous 336 hours for each zone
     regression = PerZoneLinearRegression(len(zone_ids))
     regression.fit(
         datasets["train"].with_raw_history(regression.history_length),
         validation=datasets["validation"].with_raw_history(regression.history_length),
     )
+
     models = {
         "seasonal_naive": (seasonal, seasonal.period),
         "historical_average": (historical, historical.period * historical.weeks),
         "linear_regression": (regression, regression.history_length),
     }
-    # This runner fits models; evaluate.py loads the frozen report checkpoints.
+
+    # this runner fits models; evaluate.py loads the saved report checkpoints
     split_names = [("train", "train"), ("val", "validation")]
     if "--test" in sys.argv:
         split_names.append(("test", "test"))
+
     rows = []
     for name, (model, lookback) in models.items():
         for label, split in split_names:
             data = datasets[split].with_raw_history(lookback)
             rows.append({"model": name, "split": label,
                          **evaluate(predict(model, data), torch.from_numpy(data.targets))})
+
+    # save the evaluation metrics for each model and dataset split
     results = pd.DataFrame(rows)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     results.to_csv(RESULTS_DIR / "metrics.csv", index=False)
